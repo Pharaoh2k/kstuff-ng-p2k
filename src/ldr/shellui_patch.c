@@ -18,6 +18,7 @@
 
 #include "libkernel_getpid.h"
 #include "utils.h"
+#include "krw_lock.h"
 
 enum { PID_LOOKUP_ERROR = -2, PID_NOT_FOUND = -1 };
 #define SHELLUI_EVENT_RETRY_CHECKS 5
@@ -661,29 +662,48 @@ typedef struct app_info {
 
 int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 
+static pid_t g_initial_patched_pid = PID_NOT_FOUND;
+static struct shellui_patch_progress g_initial_progress = {.pid = PID_NOT_FOUND};
+
 static bool patch_new_shellui(pid_t pid, pid_t *patched_pid,
                               struct shellui_patch_progress *progress) {
     if (pid <= 0)
         return false;
+    kstuff_krw_lock();
+    bool ok = false;
     uint64_t proc = kernel_get_proc(pid);
     if (!proc)
-        return false;
+        goto out;
     if (progress->pid != pid || progress->proc != proc) {
         shellui_progress_reset(progress, pid, proc);
         *patched_pid = PID_NOT_FOUND;
         LOG_PRINTF("Patching shellui instance (pid %d)...\n", pid);
     }
-    if (pid == *patched_pid)
-        return true;
+    if (pid == *patched_pid) {
+        ok = true;
+        goto out;
+    }
     if (!patch_shellui(progress))
-        return false;
+        goto out;
     *patched_pid = pid;
-    return true;
+    ok = true;
+out:
+    kstuff_krw_unlock();
+    return ok;
+}
+
+int patch_shellui_initial(void) {
+    pid_t shellui_pid = find_pid("SceShellUI");
+    if (shellui_pid <= 0) {
+        return 0;
+    }
+    return patch_new_shellui(shellui_pid, &g_initial_patched_pid,
+                             &g_initial_progress) ? 0 : -1;
 }
 
 static void *shellui_patch_thread(void *arg) {
-    pid_t patched_pid = -1;
-    struct shellui_patch_progress progress = {.pid = PID_NOT_FOUND};
+    pid_t patched_pid = g_initial_patched_pid;
+    struct shellui_patch_progress progress = g_initial_progress;
     pid_t syscore_pid = -1;
     int retry_checks = 0;
     bool retry_until_patched = false;
