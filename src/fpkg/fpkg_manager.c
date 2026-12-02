@@ -19,6 +19,7 @@
 #include <ps5/kernel.h>
 
 #include "utils.h"
+#include "krw_lock.h"
 #include "../../include/fpkg-control.h"
 #include "../../include/fpkg-resume.h"
 #include "../../include/fpkg-firmware-profile.h"
@@ -487,7 +488,9 @@ static int prepare_suspend_contexts(struct power_monitor_state *monitor)
                    (unsigned long long)count, KSTUFF_FPKG_RESUME_MAX_CONTEXTS);
         return -1;
     }
+    kstuff_krw_lock();
     int preflight = arm_resume_shadow(monitor, count);
+    kstuff_krw_unlock();
     if(!preflight)
         return 0;
     if(preflight == 8)
@@ -671,9 +674,11 @@ static int run_install_locked(void)
     int result;
 
     fpkg_critical_notifications_reset();
+    kstuff_krw_lock();
     a53_transport_shutdown();
     result = install_patch();
     a53_transport_shutdown();
+    kstuff_krw_unlock();
     g_patch_installed = result == 0;
     if(result == FPKG_PATCH_REBOOT_REQUIRED)
     {
@@ -830,7 +835,9 @@ static int fpkg_manager_suspend(void)
     pthread_mutex_lock(&g_fpkg_mutex);
     g_patch_installed = 0;
     result = publish_ready(0);
+    kstuff_krw_lock();
     a53_transport_shutdown();
+    kstuff_krw_unlock();
     pthread_mutex_unlock(&g_fpkg_mutex);
     return result;
 }
@@ -923,9 +930,12 @@ static int restore_sleep_security_flag(struct power_monitor_state *monitor)
     if(!monitor->security_flag_restore_pending)
         return 0;
     uint32_t flags = 0;
-    if(kernel_get_secflags(&flags) ||
-       ((flags & FPKG_SLEEP_SECURITY_FLAG) == 0 &&
-        kernel_set_secflags(flags | FPKG_SLEEP_SECURITY_FLAG)))
+    kstuff_krw_lock();
+    int failed = kernel_get_secflags(&flags) ||
+                 ((flags & FPKG_SLEEP_SECURITY_FLAG) == 0 &&
+                  kernel_set_secflags(flags | FPKG_SLEEP_SECURITY_FLAG));
+    kstuff_krw_unlock();
+    if(failed)
     {
         klog_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 restore failed; reboot required\n");
         return -1;
@@ -938,7 +948,10 @@ static int restore_sleep_security_flag(struct power_monitor_state *monitor)
 static int clear_sleep_security_flag(struct power_monitor_state *monitor)
 {
     uint32_t flags = 0;
-    if(!KERNEL_ADDRESS_SECURITY_FLAGS || kernel_get_secflags(&flags))
+    kstuff_krw_lock();
+    int read_failed = !KERNEL_ADDRESS_SECURITY_FLAGS || kernel_get_secflags(&flags);
+    kstuff_krw_unlock();
+    if(read_failed)
     {
         klog_printf("kstuff-ng: fpkg-resume: [!] security_flags unavailable; denying suspend\n");
         return -1;
@@ -946,7 +959,10 @@ static int clear_sleep_security_flag(struct power_monitor_state *monitor)
     if((flags & FPKG_SLEEP_SECURITY_FLAG) == 0)
         return 0;
     monitor->security_flag_restore_pending = 1;
-    if(kernel_set_secflags(flags & ~FPKG_SLEEP_SECURITY_FLAG))
+    kstuff_krw_lock();
+    int clear_failed = kernel_set_secflags(flags & ~FPKG_SLEEP_SECURITY_FLAG);
+    kstuff_krw_unlock();
+    if(clear_failed)
     {
         klog_printf("kstuff-ng: fpkg-resume: [!] security_flags bit 0x04 clear failed; denying suspend\n");
         (void)restore_sleep_security_flag(monitor);
@@ -1044,8 +1060,14 @@ static void poll_power_gate_request(struct power_monitor_state *monitor,
                    monitor->resume_mount_count, (unsigned long long)count);
         monitor->early_resume_failed = 1;
     }
-    if(monitor->early_resume_failed ||
-       (monitor->early_resume_armed && restore_resume_contexts(monitor)))
+    int restore_ctx_failed = 0;
+    if(!monitor->early_resume_failed && monitor->early_resume_armed)
+    {
+        kstuff_krw_lock();
+        restore_ctx_failed = restore_resume_contexts(monitor);
+        kstuff_krw_unlock();
+    }
+    if(monitor->early_resume_failed || restore_ctx_failed)
     {
         monitor->early_resume_failed = 1;
         monitor->patch_reuse = FPKG_PATCH_REUSE_NONE;
@@ -1123,7 +1145,14 @@ static void *power_monitor_main(void *arg)
             else if(system_state_allows_fpkg(system_state(pattern)))
             {
                 int result = fpkg_manager_resume(monitor);
-                if(result == 0 && resume_original_fpkg_workers(monitor))
+                int worker_restore_failed = 0;
+                if(result == 0)
+                {
+                    kstuff_krw_lock();
+                    worker_restore_failed = resume_original_fpkg_workers(monitor);
+                    kstuff_krw_unlock();
+                }
+                if(result == 0 && worker_restore_failed)
                 {
                     klog_printf("kstuff-ng: fpkg-resume: original FPKG worker restore failed\n");
                     (void)fpkg_manager_suspend();
@@ -1226,8 +1255,9 @@ int fpkg_manager_start_power_monitor(void)
 
     if(g_power_monitor_started)
         return 0;
-    g_power_monitor.validation_required = 0;
-    g_power_monitor.gate_closed = 0;
+    int deferred_initial = !g_patch_installed;
+    g_power_monitor.validation_required = deferred_initial;
+    g_power_monitor.gate_closed = deferred_initial;
     g_power_monitor.await_resume_request = 0;
     g_power_monitor.completion_bits = 0;
     clear_resume_shadow_state(&g_power_monitor);
@@ -1244,7 +1274,14 @@ int fpkg_manager_start_power_monitor(void)
         if(!system_state_allows_fpkg(system_state(pattern)))
             power_monitor_fail_closed(&g_power_monitor, 1);
     }
-    (void)fpkg_manager_publish_initial_state();
+    if(deferred_initial)
+    {
+        (void)publish_ready(0);
+    }
+    else
+    {
+        (void)fpkg_manager_publish_initial_state();
+    }
     if(pthread_create(&g_power_monitor_thread, NULL, power_monitor_main,
                       &g_power_monitor) != 0)
     {
