@@ -17,6 +17,7 @@
 #include <ps5/mdbg.h>
 
 #include "utils.h"
+#include "krw_lock.h"
 
 enum { PID_LOOKUP_ERROR = -2, PID_NOT_FOUND = -1 };
 #define SHELLUI_EVENT_RETRY_CHECKS 5
@@ -604,13 +605,18 @@ typedef struct app_info {
 
 int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 
+static pid_t g_initial_patched_pid = -1;
+
 static bool patch_new_shellui(pid_t pid, pid_t *patched_pid) {
     if (pid <= 0 || pid == *patched_pid) {
         return true;
     }
 
     LOG_PRINTF("Patching shellui instance (pid %d)...\n", pid);
-    if (patch_shellui(pid) != 0) {
+    kstuff_krw_lock();
+    int rc = patch_shellui(pid);
+    kstuff_krw_unlock();
+    if (rc != 0) {
         return false;
     }
 
@@ -618,8 +624,16 @@ static bool patch_new_shellui(pid_t pid, pid_t *patched_pid) {
     return true;
 }
 
+int patch_shellui_initial(void) {
+    pid_t shellui_pid = find_pid("SceShellUI");
+    if (shellui_pid <= 0) {
+        return 0;
+    }
+    return patch_new_shellui(shellui_pid, &g_initial_patched_pid) ? 0 : -1;
+}
+
 static void *shellui_patch_thread(void *arg) {
-    pid_t patched_pid = -1;
+    pid_t patched_pid = g_initial_patched_pid;
     pid_t syscore_pid = -1;
     int retry_checks = 0;
     bool retry_until_patched = false;
