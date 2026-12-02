@@ -1912,7 +1912,7 @@ static int msgbuf_read_mdsr_fields(uint64_t address, uint64_t *offset,
 }
 
 int a53_transport_msgbuf_wait_quiet(void) {
-    enum { MAX_READS = 15, QUIET_READS = 3, QUIET_INTERVAL_US = 1000000 };
+    enum { MAX_READS = 150, QUIET_READS = 4, QUIET_INTERVAL_US = 50000 };
     const uint64_t magic = 0xcbb3d18a1aa5daefULL;
     uint64_t oberon = 0, magic_600 = 0, magic_700 = 0, magic_780 = 0;
     if (!g_mp4sc ||

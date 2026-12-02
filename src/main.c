@@ -11,6 +11,7 @@
 int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d);
 
 int patch_app_db(void);
+int patch_shellui_initial(void);
 int start_shellui_patch_thread(void);
 
 
@@ -33,8 +34,8 @@ int main(void)
     bootstrap.rwpipe[0] = args->rwpipe[0];
     bootstrap.rwpipe[1] = args->rwpipe[1];
     bootstrap.kpipe_addr = args->kpipe_addr;
-	
-	int fpkg_supported = fpkg_manager_firmware_supported();
+
+    int fpkg_supported = fpkg_manager_firmware_supported();
     if(fpkg_supported)
     {
         klog_printf("kstuff-ng: preparing FPKG resume gate\n");
@@ -42,10 +43,6 @@ int main(void)
         klog_printf("kstuff-ng: fpkg_manager_prepare_resume_gate -> %d\n", fpkg_resume_gate_rv);
         if(fpkg_resume_gate_rv)
             return 1;
-
-        klog_printf("kstuff-ng: installing FPKG patch (before core)\n");
-        int fpkg_install_rv = fpkg_manager_install_initial();
-        klog_printf("kstuff-ng: fpkg_manager_install_initial -> %d\n", fpkg_install_rv);
     }
     else
         klog_printf("kstuff-ng: FPKG/resume disabled for this firmware/build\n");
@@ -65,14 +62,6 @@ int main(void)
         return 1;
     }
 
-    int fpkg_monitor_rv = 0;
-    if(fpkg_supported)
-    {
-        klog_printf("kstuff-ng: starting FPKG power monitor\n");
-        fpkg_monitor_rv = fpkg_manager_start_power_monitor();
-        klog_printf("kstuff-ng: fpkg_manager_start_power_monitor -> %d\n", fpkg_monitor_rv);
-    }
-
     if(args->payloadout && *args->payloadout == 0)
     {
         klog_printf("kstuff-ng: patching app db\n");
@@ -82,9 +71,19 @@ int main(void)
     }
 
     klog_printf("kstuff-ng: main tid=%lu\n", (unsigned long)pthread_self());
+    klog_printf("kstuff-ng: patching initial shellui\n");
+    (void)patch_shellui_initial();
     klog_printf("kstuff-ng: shellui patch thread\n");
     int shellui_rv = start_shellui_patch_thread();
     klog_printf("kstuff-ng: start_shellui_patch_thread -> %d\n", shellui_rv);
+
+    int fpkg_monitor_rv = 0;
+    if(fpkg_supported)
+    {
+        klog_printf("kstuff-ng: starting FPKG power monitor (async initial install)\n");
+        fpkg_monitor_rv = fpkg_manager_start_power_monitor();
+        klog_printf("kstuff-ng: fpkg_manager_start_power_monitor -> %d\n", fpkg_monitor_rv);
+    }
 
     if(fpkg_monitor_rv)
     {
