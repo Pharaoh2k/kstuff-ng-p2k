@@ -49,7 +49,10 @@ int patch_app_db(void)
     int result = sqlite3_open_v2("/system_data/priv/mms/app.db", &db,
                                SQLITE_OPEN_READWRITE, NULL);
     if(result == SQLITE_OK)
+    {
+        (void)sqlite3_busy_timeout(db, 5000);
         result = patch_app_db_tables(db);
+    }
     if(result != SQLITE_OK)
         fprintf(stderr, "app.db patch failed (SQLite %d): %s\n", result,
                 db && sqlite3_errcode(db) == result
