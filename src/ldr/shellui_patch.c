@@ -24,25 +24,27 @@
 enum { PID_LOOKUP_ERROR = -2, PID_NOT_FOUND = -1 };
 #define SHELLUI_EVENT_RETRY_CHECKS 5
 
-#define LOG_PUTS(s)   \
-    {                 \
-        puts(s);      \
-        klog_puts(s); \
-    }
+#define LOG_PUTS(s)       \
+    do {                  \
+        puts(s);          \
+        klog_puts(s);     \
+    } while (0)
 
 #define LOG_PRINTF(s, ...)               \
-    {                                    \
+    do {                                 \
         fprintf(stdout, s, __VA_ARGS__); \
         klog_printf(s, __VA_ARGS__);     \
-    }
+    } while (0)
 
 #define LOG_PERROR(s)                                         \
-    {                                                         \
+    do {                                                      \
+        int saved_errno = errno;                              \
+        const char *err_str = strerror(saved_errno);          \
         fprintf(stderr, "%s:%d:%s: %s\n", __FILE__, __LINE__, \
-                s, strerror(errno));                          \
+                s, err_str);                                  \
         klog_printf("%s:%d:%s: %s\n", __FILE__, __LINE__,     \
-                    s, strerror(errno));                      \
-    }
+                    s, err_str);                              \
+    } while (0)
 
 /* ---------- Hook machinery (from old code) ---------- */
 
@@ -717,7 +719,7 @@ static void *shellui_patch_thread(void *arg) {
             if (syscore_pid < 0) {
                 pid_t shellui_pid = find_pid("SceShellUI");
                 if (shellui_pid > 0) {
-                    retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress);
+                    retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress) && !progress.blocked;
                     retry_checks = 0;
                 }
                 sleep(1);
@@ -738,7 +740,7 @@ static void *shellui_patch_thread(void *arg) {
 
             pid_t shellui_pid = find_pid("SceShellUI");
             if (shellui_pid > 0) {
-                retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress);
+                retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress) && !progress.blocked;
                 retry_checks = 0;
             } else if (shellui_pid == PID_LOOKUP_ERROR) {
                 retry_until_patched = true;
@@ -767,7 +769,7 @@ static void *shellui_patch_thread(void *arg) {
                 retry_until_patched = true;
                 retry_checks = 0;
             } else if (shellui_pid > 0) {
-                retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress);
+                retry_until_patched = !patch_new_shellui(shellui_pid, &patched_pid, &progress) && !progress.blocked;
                 retry_checks = 0;
             } else {
                 if (retry_checks > 0)
@@ -810,8 +812,10 @@ static void *shellui_patch_thread(void *arg) {
 
         pid_t new_pid = event.ident;
         app_info_t appinfo;
-        if (sceKernelGetAppInfo(new_pid, &appinfo)) {
-            LOG_PERROR("sceKernelGetAppInfo");
+        int appinfo_rc = sceKernelGetAppInfo(new_pid, &appinfo);
+        if (appinfo_rc) {
+            LOG_PRINTF("sceKernelGetAppInfo(pid=%d) failed: 0x%x\n",
+                       new_pid, (unsigned int)appinfo_rc);
             retry_checks = SHELLUI_EVENT_RETRY_CHECKS;
             retry_until_patched = false;
             continue;
@@ -819,7 +823,7 @@ static void *shellui_patch_thread(void *arg) {
         if (strncmp(appinfo.title_id, "NPXS40087", sizeof(appinfo.title_id)) == 0) {
             if (new_pid == patched_pid)
                 progress.pid = PID_NOT_FOUND;
-            retry_until_patched = !patch_new_shellui(new_pid, &patched_pid, &progress);
+            retry_until_patched = !patch_new_shellui(new_pid, &patched_pid, &progress) && !progress.blocked;
             retry_checks = 0;
         } else if (appinfo.title_id[0] == '\0') {
             retry_checks = SHELLUI_EVENT_RETRY_CHECKS;
