@@ -1165,7 +1165,8 @@ static int install_shellcore_power_hooks(
     || shell_call > text_end - base - 8
     || shell_suspend_call > text_end - base - 9)
         return shellcore_fpkg_fail("FPKG power: callsites outside ShellCore text");
-    if(lock_shellcore_range(pid, site, sizeof(original_prologue), locked)
+    if(lock_shellcore_range(pid, site,
+                            sizeof(original_prologue) + sizeof(frame), locked)
     || phys_copyout(readback, site, sizeof(readback), dmap, cr3)
     || !shellcore_bytes_equal(readback, original_prologue,
                               sizeof(original_prologue)))
@@ -1708,8 +1709,12 @@ int core_main(void* ds, int a, int b, uintptr_t c, uintptr_t d)
         die();
     uint64_t kernel_dmap = get_dmap_base();
     uint64_t kernel_cr3 = r0gdb_read_cr3();
-    uint64_t uelf_virt_base = (find_empty_pml4_index(0) << 39) | (-1ull << 48);
-    uint64_t dmem_virt_base = (find_empty_pml4_index(1) << 39) | (-1ull << 48);
+    uint64_t uelf_pml4 = find_empty_pml4_index(0);
+    uint64_t dmem_pml4 = find_empty_pml4_index(1);
+    if(uelf_pml4 == UINT64_MAX || dmem_pml4 == UINT64_MAX)
+        die();
+    uint64_t uelf_virt_base = (uelf_pml4 << 39) | (-1ull << 48);
+    uint64_t dmem_virt_base = (dmem_pml4 << 39) | (-1ull << 48);
     uint64_t shared_area_user = uelf_virt_base + UELF_SHARED_AREA_OFFSET;
 
     volatile int zero = 0; //hack to force runtime calculation of string pointers
