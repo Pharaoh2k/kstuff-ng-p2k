@@ -522,11 +522,10 @@ int find_proc(const char* name)
         size_t sz = 1096;
         int key[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
         char buf[1097] = {0};
-        sysctl(key, 4, buf, &sz, 0, 0);
-        const char* a = buf + 447;
-        const char* b = name;
-        while(*a && *a++ == *b++);
-        if(!*a && !*b)
+        if(sysctl(key, 4, buf, &sz, 0, 0) != 0 || sz <= 447)
+            continue;
+        buf[sz < sizeof(buf) ? sz : sizeof(buf) - 1] = '\0';
+        if(!strcmp(buf + 447, name))
             return pid;
     }
     return -1;
