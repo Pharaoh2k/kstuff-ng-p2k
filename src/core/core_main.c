@@ -679,7 +679,7 @@ static void relocate_shellcore_patches(struct shellcore_patch* patches, size_t n
 uint64_t get_eh_frame_offset(const char* path)
 {
     int fd = open(path, O_RDONLY);
-    if(!fd)
+    if(fd < 0)
         return 0;
     unsigned long long shit[4];
     if(read(fd, shit, sizeof(shit)) != sizeof(shit))
