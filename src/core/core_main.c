@@ -28,12 +28,12 @@
 
 __attribute__((noreturn)) void die(int line)
 {
-    char buf[64] = "problem encountered on main.c line ";
+    char buf[64] = "problem encountered on core_main.c line ";
     char* p = buf;
     while(*p)
         p++;
     int q = 1;
-    while(line / 10 > q)
+    while(line / 10 >= q)
         q *= 10;
     while(q)
     {
