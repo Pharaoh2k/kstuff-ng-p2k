@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <sqlite3.h>
 
-static int patch_app_db_tables(sqlite3* db)
+static int patch_app_db_tables(sqlite3* db, char* errbuf, size_t errbuf_size)
 {
     char** tables = NULL;
     int rows = 0;
@@ -39,7 +39,14 @@ static int patch_app_db_tables(sqlite3* db)
         if(result == SQLITE_OK)
             result = sqlite3_exec(db, "commit;", NULL, NULL, NULL);
         if(result != SQLITE_OK)
-            (void)sqlite3_exec(db, "rollback;", NULL, NULL, NULL);
+        {
+            if(errbuf && errbuf_size)
+                snprintf(errbuf, errbuf_size, "%s",
+                         result == SQLITE_NOMEM ? "out of memory"
+                                                : sqlite3_errmsg(db));
+            if(!sqlite3_get_autocommit(db))
+                (void)sqlite3_exec(db, "rollback;", NULL, NULL, NULL);
+        }
     }
     sqlite3_free_table(tables);
     return result;
@@ -48,13 +55,18 @@ static int patch_app_db_tables(sqlite3* db)
 int patch_app_db(void)
 {
     sqlite3* db = NULL;
+    char errbuf[256] = {0};
     int result = sqlite3_open_v2("/system_data/priv/mms/app.db", &db,
                                SQLITE_OPEN_READWRITE, NULL);
     if(result == SQLITE_OK)
-        result = patch_app_db_tables(db);
+    {
+        (void)sqlite3_busy_timeout(db, 5000);
+        result = patch_app_db_tables(db, errbuf, sizeof(errbuf));
+    }
     if(result != SQLITE_OK)
         fprintf(stderr, "app.db patch failed (SQLite %d): %s\n", result,
-                db ? sqlite3_errmsg(db) : "cannot allocate database handle");
+                errbuf[0] ? errbuf
+                : (db ? sqlite3_errmsg(db) : "cannot allocate database handle"));
     int close_result = sqlite3_close(db);
     return result == SQLITE_OK && close_result == SQLITE_OK ? 0 : -1;
 }
