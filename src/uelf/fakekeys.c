@@ -41,6 +41,24 @@ int unregister_fake_key(int key_id)
     return 1;
 }
 
+int has_fake_key(int key_id)
+{
+    if(key_id < 0 || key_id >= 63)
+    {
+        METRIC_INC(fake_key_has_misses);
+        return 0;
+    }
+    uint64_t bit = 1ull << key_id;
+    uint64_t mask = __atomic_load_n(&shared_area.ready_mask, __ATOMIC_ACQUIRE);
+    if(!(mask & bit))
+    {
+        METRIC_INC(fake_key_has_misses);
+        return 0;
+    }
+    METRIC_INC(fake_key_has_hits);
+    return 1;
+}
+
 int get_fake_key(int key_id, uint8_t key_data[32])
 {
     if(key_id < 0 || key_id >= 63)
