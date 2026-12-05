@@ -1774,12 +1774,15 @@ int try_handle_fpkg_mailbox(uint64_t* regs, uint64_t lr)
             return 0;
 
         int key = HANDLE_TO_IDX(handle);
-        if(key >= 0)
+        if(key >= 0 && claim_fake_key(key))
         {
-            if(copy_to_kernel(regs[RDX], (const uint64_t[16]){}, 16))
+            const uint64_t zero_resp[2] = {0, 0};
+            if(copy_to_kernel(regs[RDX], zero_resp, sizeof(zero_resp)))
+            {
+                restore_claimed_fake_key(key);
                 return 0;
-            if(!unregister_fake_key(key))
-                return 0;
+            }
+            release_claimed_fake_key(key);
             regs[RIP] = lr;
             regs[RAX] = 0;
             regs[RSP] += 8;
