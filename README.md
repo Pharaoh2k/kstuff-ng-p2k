@@ -23,7 +23,9 @@
 
 ---
 
-**[kstuff-ng-p2k](https://github.com/Pharaoh2k/kstuff-ng-p2k)** is a fork of **[EchoStretch/kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**. The core documentation below describes the shared upstream **v1.04** baseline. Fork builds have their own release tags and changes, documented in the [fork release notes](https://github.com/Pharaoh2k/kstuff-ng-p2k/releases).
+**[kstuff-ng-p2k](https://github.com/Pharaoh2k/kstuff-ng-p2k)** is a fork of **[EchoStretch/kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**, built on **[sleirsgoevy's original kstuff](https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb)** in the `bd-jb` branch of `ps4jb-payloads`.
+
+The core documentation below describes the shared upstream **v1.04** baseline. Fork builds have their own release tags and changes, documented in the [fork release notes](https://github.com/Pharaoh2k/kstuff-ng-p2k/releases).
 
 ## What it does
 
@@ -187,5 +189,6 @@ kstuff-ng-p2k includes the [GNU General Public License v3.0](https://github.com/
 <p align="center">
   <a href="https://github.com/Pharaoh2k/kstuff-ng-p2k/releases/latest">Get kstuff-ng-p2k</a> &nbsp; / &nbsp;
   <a href="https://github.com/Pharaoh2k/kstuff-ng-p2k">Browse the fork</a> &nbsp; / &nbsp;
-  <a href="https://github.com/EchoStretch/kstuff-ng">Upstream project</a>
+  <a href="https://github.com/EchoStretch/kstuff-ng">Upstream project</a> &nbsp; / &nbsp;
+  <a href="https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb">Original kstuff</a>
 </p>
