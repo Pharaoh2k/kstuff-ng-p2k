@@ -807,6 +807,193 @@ static int fpkg_manager_suspend(void)
     return result;
 }
 
+
+/* On FW 11.60+, MSGBUF FPKG reinstallation triggers mp4_coredump_entry
+ * (IODUMP), which stalls A53 IPC. After S4 Rest Mode wake with multiple
+ * swapped-out apps (e.g. a media app plus a suspended PS5 FPKG), SceSysCore
+ * runs APPSWAP concurrently while forceResumeAllApps() is held at our gate
+ * and finishes with a53mm_restore_context_locked -> a53mm_switch_app. If
+ * a53mm_switch_app collides with an active IODUMP, it times out (EAGAIN) and
+ * triggers an A53MM assertion panic. Wait for kernel APPSWAP and A53MM
+ * worker threads in proc0 to settle before starting MSGBUF IODUMP. */
+struct appswap_thread_sample {
+    uint64_t td;
+    uint64_t wchan;
+    uint64_t wmesg;
+    uint64_t nvcsw;
+    uint64_t runtime;
+    int is_swap_io;
+};
+
+static int is_valid_kptr64(uint64_t addr)
+{
+    return addr >= UINT64_C(0xffff800000000000) && (addr & 7U) == 0;
+}
+
+static int sample_appswap_thread(struct appswap_thread_sample *s,
+                                 int *active_out)
+{
+    uint64_t wchan = 0, wmesg = 0, nvcsw = 0, runtime = 0;
+    if(kernel_copyout((intptr_t)(s->td + 0xf8U), &wchan, sizeof(wchan)) ||
+       kernel_copyout((intptr_t)(s->td + 0x100U), &wmesg, sizeof(wmesg)) ||
+       kernel_copyout((intptr_t)(s->td + 0x220U), &nvcsw, sizeof(nvcsw)) ||
+       kernel_copyout((intptr_t)(s->td + 0x238U), &runtime, sizeof(runtime)))
+        return -1;
+    int active = 0;
+    if(!wchan || wchan != s->wchan || wmesg != s->wmesg ||
+       nvcsw != s->nvcsw || runtime != s->runtime)
+        active = 1;
+    if(!active && s->is_swap_io)
+    {
+        char msg[8] = {0};
+        if(wmesg < UINT64_C(0xffff800000000000) ||
+           kernel_copyout((intptr_t)wmesg, msg, 7) ||
+           strcmp(msg, "SWPIO0") != 0)
+            active = 1;
+    }
+    s->wchan = wchan;
+    s->wmesg = wmesg;
+    s->nvcsw = nvcsw;
+    s->runtime = runtime;
+    *active_out = active;
+    return 0;
+}
+
+static unsigned collect_appswap_threads_locked(struct appswap_thread_sample *out,
+                                               unsigned cap)
+{
+    uint64_t proc = 0;
+    if(!KERNEL_ADDRESS_ALLPROC ||
+       kernel_copyout((intptr_t)KERNEL_ADDRESS_ALLPROC, &proc, sizeof(proc)))
+        return 0;
+    uint64_t proc0 = 0;
+    for(unsigned i = 0; i < 512U && is_valid_kptr64(proc); ++i)
+    {
+        uint32_t pid = ~0U;
+        if(kernel_copyout((intptr_t)(proc + 0xbcU), &pid, sizeof(pid)))
+            break;
+        if(pid == 0U)
+        {
+            proc0 = proc;
+            break;
+        }
+        uint64_t next = 0;
+        if(kernel_copyout((intptr_t)proc, &next, sizeof(next)))
+            break;
+        proc = next;
+    }
+    if(!proc0)
+        return 0;
+
+    uint64_t td = 0;
+    if(kernel_copyout((intptr_t)(proc0 + 0x10U), &td, sizeof(td)))
+        return 0;
+
+    unsigned count = 0;
+    for(unsigned i = 0; i < 512U && count < cap && is_valid_kptr64(td); ++i)
+    {
+        char name[24];
+        memset(name, 0, sizeof(name));
+        if(kernel_copyout((intptr_t)(td + 0x294U), name, 20) == 0)
+        {
+            int is_io = strcmp(name, "SceAppswapIo") == 0;
+            if(is_io ||
+               strncmp(name, "SceAppswapComp", 14) == 0 ||
+               strncmp(name, "SceTaskQ: a53mm", 15) == 0)
+            {
+                struct appswap_thread_sample *s = &out[count];
+                memset(s, 0, sizeof(*s));
+                s->td = td;
+                s->is_swap_io = is_io;
+                int dummy = 0;
+                if(sample_appswap_thread(s, &dummy) == 0)
+                    ++count;
+            }
+        }
+        uint64_t next_td = 0;
+        if(kernel_copyout((intptr_t)(td + 0x10U), &next_td, sizeof(next_td)))
+            break;
+        td = next_td;
+    }
+    return count;
+}
+
+/* Returns 0 when APPSWAP/A53MM are settled (or unavailable / timed out),
+ * or 1 if the system left an awake state during the wait. */
+static int wait_for_appswap_a53mm_idle(kernel_event_flag_t event_flag)
+{
+    enum {
+        APPSWAP_TRACK_MAX = 32U,
+        APPSWAP_IDLE_POLLS_INITIAL = 15U,
+        APPSWAP_IDLE_POLLS_AFTER_ACTIVE = 20U,
+        APPSWAP_MAX_WAIT_POLLS = 300U,
+    };
+    struct appswap_thread_sample threads[APPSWAP_TRACK_MAX];
+    kstuff_krw_lock();
+    unsigned count = collect_appswap_threads_locked(threads, APPSWAP_TRACK_MAX);
+    kstuff_krw_unlock();
+    if(!count)
+        return 0;
+
+    unsigned quiet_polls = 0;
+    unsigned active_polls = 0;
+    unsigned total_polls = 0;
+    int saw_active = 0;
+    int logged_waiting = 0;
+
+    while(total_polls < APPSWAP_MAX_WAIT_POLLS)
+    {
+        uint64_t pattern = 0;
+        if(sceKernelPollEventFlag(event_flag, EVENT_FLAG_ALL_BITS,
+                                  EVENT_FLAG_WAITMODE_OR, &pattern) < 0 ||
+           !system_state_allows_fpkg(system_state(pattern)))
+            return 1;
+
+        usleep(POWER_POLL_INTERVAL_US);
+        ++total_polls;
+
+        int any_active = 0;
+        kstuff_krw_lock();
+        for(unsigned i = 0; i < count; ++i)
+        {
+            int active = 0;
+            if(sample_appswap_thread(&threads[i], &active) == 0 && active)
+                any_active = 1;
+        }
+        kstuff_krw_unlock();
+
+        if(any_active)
+        {
+            saw_active = 1;
+            ++active_polls;
+            quiet_polls = 0;
+            if(!logged_waiting)
+            {
+                logged_waiting = 1;
+                klog_printf("kstuff-ng: fpkg-resume: waiting for APPSWAP/A53MM restore to settle (threads=%u)\n",
+                            count);
+            }
+        }
+        else
+        {
+            ++quiet_polls;
+            unsigned target = saw_active ? APPSWAP_IDLE_POLLS_AFTER_ACTIVE
+                                         : APPSWAP_IDLE_POLLS_INITIAL;
+            if(quiet_polls >= target)
+            {
+                klog_printf("kstuff-ng: fpkg-resume: APPSWAP/A53MM settled after %u ms (active_polls=%u, threads=%u)\n",
+                            total_polls * (POWER_POLL_INTERVAL_US / 1000U),
+                            active_polls, count);
+                return 0;
+            }
+        }
+    }
+
+    klog_printf("kstuff-ng: fpkg-resume: APPSWAP/A53MM wait cap reached after %u ms (active_polls=%u)\n",
+                total_polls * (POWER_POLL_INTERVAL_US / 1000U), active_polls);
+    return 0;
+}
+
 static int fpkg_manager_resume(struct power_monitor_state *monitor)
 {
     int reuse = monitor->patch_reuse == FPKG_PATCH_REUSE_REJECTED &&
@@ -815,6 +1002,12 @@ static int fpkg_manager_resume(struct power_monitor_state *monitor)
     klog_printf("kstuff-ng: fpkg-resume: %s\n",
                 reuse ? "preparation rejected; reusing verified FPKG patch"
                       : "manager: validation begin");
+    if(!reuse && monitor->resume_requested == FPKG_RESUME_REQUEST &&
+       (kernel_get_fw_version() & 0xffff0000U) >= 0x11600000U)
+    {
+        if(wait_for_appswap_a53mm_idle(monitor->event_flag))
+            return 1;
+    }
     int result = restore_fpkg_ready(monitor->event_flag, reuse);
     if(!result)
         monitor->patch_reuse = FPKG_PATCH_REUSE_VERIFIED;
