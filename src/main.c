@@ -360,10 +360,15 @@ int main(void)
         klog_printf("kstuff-ng: fpkg_manager_start_power_monitor -> %d\n", fpkg_monitor_rv);
     }
 
-    if(fpkg_monitor_rv)
+    if(fpkg_monitor_rv > 0)
     {
         klog_printf("kstuff-ng: running FPKG power monitor on main thread\n");
         fpkg_manager_run_power_monitor();
+    }
+    else if(fpkg_monitor_rv < 0)
+    {
+        klog_printf("kstuff-ng: FPKG power monitor failed to initialize (%d); keeping resident core alive\n",
+                    fpkg_monitor_rv);
     }
 
     /* The SDK unloads payload code when main returns. Both workers live here. */
