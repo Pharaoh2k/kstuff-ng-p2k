@@ -2733,6 +2733,20 @@ int fpkg_p2_handle_gc_gp(uint64_t* regs, int reg)
     return 1;
 }
 
+/* FreeBSD mtx flag bits (0..2, e.g. MTX_RECURSED/MTX_CONTESTED) can be set on
+ * a poisoned mtx_lock word; clear them alongside the poison when restoring. */
+static void fpkg_p2_restore_cleanup_mtx(uint64_t pa)
+{
+    uint64_t* word = (uint64_t*)__builtin_assume_aligned(DMEM + pa, 8);
+    uint64_t old = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+    while((old & ~0x7ull) == KSTUFF_CLEANUP_MTX_POISON)
+    {
+        if(__atomic_compare_exchange_n(word, &old, FPKG_P2_MTX_UNOWNED, 0,
+                                       __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE))
+            return;
+    }
+}
+
 int fpkg_p2_handle_cleanup_gp(uint64_t* regs, int reg)
 {
     uint64_t td;
@@ -2773,10 +2787,7 @@ int fpkg_p2_handle_cleanup_gp(uint64_t* regs, int reg)
         }
         if(failure)
             fpkg_p2_cleanup_fail(failure);
-        uint64_t poison = KSTUFF_CLEANUP_MTX_POISON;
-        __atomic_compare_exchange_n((uint64_t*)__builtin_assume_aligned(DMEM + pa, 8), &poison,
-                                    FPKG_P2_MTX_UNOWNED, 0,
-                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        fpkg_p2_restore_cleanup_mtx(pa);
         __atomic_compare_exchange_n(&shared_area.gp_probe.cleanup_word_pa,
                                     &pa, 0, 0,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -2789,7 +2800,8 @@ int fpkg_p2_handle_cleanup_gp(uint64_t* regs, int reg)
     return 1;
 }
 
-/* Undoes a ClearKey-time plant that cleanup never consumed; the exact-poison CAS cannot touch a recycled ctx. */
+/* Undoes a ClearKey-time plant that cleanup never consumed; matching the poison
+ * tag (ignoring mtx flag bits) cannot touch a recycled ctx. */
 static void fpkg_p2_drop_cleanup(uint64_t td)
 {
     uint64_t pa = __atomic_load_n(&shared_area.gp_probe.cleanup_word_pa,
@@ -2797,10 +2809,7 @@ static void fpkg_p2_drop_cleanup(uint64_t td)
     if(!pa || __atomic_load_n(&shared_area.gp_probe.cleanup_td,
                               __ATOMIC_ACQUIRE) != td)
         return;
-    uint64_t poison = KSTUFF_CLEANUP_MTX_POISON;
-    __atomic_compare_exchange_n((uint64_t*)__builtin_assume_aligned(DMEM + pa, 8), &poison,
-                                FPKG_P2_MTX_UNOWNED, 0,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    fpkg_p2_restore_cleanup_mtx(pa);
     if(__atomic_compare_exchange_n(&shared_area.gp_probe.cleanup_word_pa,
                                    &pa, 0, 0,
                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
