@@ -6,6 +6,8 @@ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 .DELETE_ON_ERROR:
 
 CFLAGS += -Wall -Werror -Os -g0
+# clang 23 treats the volatile-zero string offset idiom as an error under -Werror.
+CFLAGS += -Wno-string-plus-int
 # Emit header/.inc dependencies so edits to included files rebuild their
 # consumers. Without this, editing e.g. src/fpkg/fpkg_profiles.inc silently
 # leaves a stale object linked into kstuff.elf.
@@ -22,6 +24,9 @@ KSTUFF_RIK_PROBE ?= 0
 KSTUFF_DIAG_SKIP_SHELLCORE ?= 0
 # Pause after each load marker so klog survives a panic; costs ~7 s per load
 KSTUFF_DIAG_SLOW ?= $(KSTUFF_RIK_PROBE)
+# Strictly opt-in: mirror klog_printf to stdout (visible on the elfldr TCP
+# connection at port 9021).  When off (the default), klog_printf is untouched.
+KSTUFF_DIAG_STDOUT ?= 0
 # Diagnostic P3 variant (14.xx): FSELF loadSelfSegment/decryptSelfBlock/decryptMultipleSelfBlocks fail in place (no copy, no SAMU)
 KSTUFF_FSELF_P3_DENY ?= 0
 # 14.xx UELF kernel msgbuf logger ("kstuff-k: ..."); inactive at runtime below 14.00
@@ -31,6 +36,9 @@ KSTUFF_P3_FILE_LOG ?= 0
 KSTUFF_FSELF_P3_NOXO ?= 1
 CPPFLAGS += -Iinclude -Isrc/core -Isrc/uelf -Isrc/ldr -Isrc/fpkg -DKSTUFF_OBS=$(KSTUFF_OBS) -DFPKG_RESUME_TIMEOUT_US=$(FPKG_RESUME_TIMEOUT_US) -DKSTUFF_RIK_PROBE=$(KSTUFF_RIK_PROBE) -DKSTUFF_FSELF_P3_DENY=$(KSTUFF_FSELF_P3_DENY) -DKSTUFF_FSELF_P3_NOXO=$(KSTUFF_FSELF_P3_NOXO) -DKSTUFF_KLOGK=$(KSTUFF_KLOGK) -DKSTUFF_P3_FILE_LOG=$(KSTUFF_P3_FILE_LOG) -DKSTUFF_DIAG_SKIP_SHELLCORE=$(KSTUFF_DIAG_SKIP_SHELLCORE)
 CPPFLAGS += -DKSTUFF_DIAG_SLOW=$(KSTUFF_DIAG_SLOW) -DKSTUFF_ALIAS_RACE_COPY_SIZE=$(KSTUFF_ALIAS_RACE_COPY_SIZE)
+ifneq ($(KSTUFF_DIAG_STDOUT),0)
+CPPFLAGS += -Dklog_printf=diag_klog_printf
+endif
 
 ifneq ($(KSTUFF_OBS),0)
 ifneq ($(KSTUFF_OBS),1)
@@ -79,6 +87,7 @@ FPKG_KEY_HOOK_OBJ := $(FPKG_BUILD)/fpkg_key_hook_embed.o
 YASM   ?= yasm
 NASM   ?= nasm
 HOSTCC ?= gcc
+KELF_LD ?= $(HOSTCC)
 HOSTAR    ?= ar
 HOSTSTRIP ?= strip
 
@@ -114,13 +123,13 @@ src/kelf.o: src/kelf.asm src/structs.inc $(BUILD_CONFIG)
 	$(YASM) -f elf64 -g dwarf2 $< -o $@
 
 src/kelf: src/kelf.o
-	$(HOSTCC) -nostdlib -shared $< -o $@
+	$(KELF_LD) -nostdlib -shared $< -o $@
 
 src/kelf_notf.o: src/kelf.asm src/kelf_notf.inc src/structs.inc $(BUILD_CONFIG)
 	$(YASM) -f elf64 -g dwarf2 -DKELF_NO_TF $< -o $@
 
 src/kelf_notf: src/kelf_notf.o
-	$(HOSTCC) -nostdlib -shared $< -o $@
+	$(KELF_LD) -nostdlib -shared $< -o $@
 
 src/blob_embed.o: src/blob_embed.c src/kelf src/kelf_notf src/uelf/uelf.bin $(BUILD_CONFIG)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
@@ -229,6 +238,11 @@ ISAL_LIB    := $(ISA_L)/bin/isa-l_crypto.a
 ISAL_CFLAGS := -O3 -fPIC -ffunction-sections -fdata-sections -fno-stack-protector \
                -U_FORTIFY_SOURCE -DNO_COMPAT_ISAL_CRYPTO_API_2_24 -DSAFE_PARAM \
                -I$(ISA_L)/include
+# macOS / Clang needs -fdeclspec for __declspec(align) in isa-l headers;
+# GCC rejects the flag, so only add it when the host compiler is Clang.
+ifeq ($(findstring clang,$(HOSTCC)),clang)
+ISAL_CFLAGS += -fdeclspec
+endif
 ISAL_ASFLAGS := -f elf64 -D SAFE_DATA -I$(ISA_L)/ -I$(ISA_L)/include/ \
                 -I$(ISA_L)/aes/ -I$(ISA_L)/sha256_mb/ -I$(ISA_L)/intel-ipsec-mb/lib/
 ISAL_OBJS := $(ISAL_OBJDIR)/isa_l_crypto_ps5_minimal.o \
